@@ -53,6 +53,7 @@ jobs:
             test/forgot_password_feature_test.dart \
             test/history_demo_data_test.dart \
             test/nearby_psychologists_feature_test.dart \
+            test/personalization_payload_mapper_test.dart \
             test/preferences_language_test.dart \
             test/score_slider_input_test.dart \
             test/screen_time_stats_card_test.dart \

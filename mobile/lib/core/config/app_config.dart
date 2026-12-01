@@ -71,4 +71,15 @@ class AppConfig {
 
   /// Batas waktu timeout koneksi HTTP
   static Duration get connectTimeout => const Duration(seconds: 6);
+
+  /// Kurs konversi IDR ke USD untuk payload prediksi ML (`monthly_income_usd`).
+  /// Dapat diubah saat build dengan `--dart-define=IDR_TO_USD_RATE=16000`.
+  static double get idrToUsdRate {
+    const raw = String.fromEnvironment('IDR_TO_USD_RATE', defaultValue: '16000');
+    final parsed = double.tryParse(raw);
+    if (parsed != null && parsed > 0) {
+      return parsed;
+    }
+    return 16000.0;
+  }
 }

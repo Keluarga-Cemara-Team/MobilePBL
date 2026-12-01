@@ -4,18 +4,25 @@ import 'package:flutter/foundation.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../firebase_options.dart';
 import '../../../auth/domain/entities/auth_user.dart';
+import '../../../profile/domain/entities/personalization.dart';
 import '../../domain/entities/assessment.dart';
 import '../../domain/repositories/assessment_repository.dart';
+import '../mappers/personalization_payload_mapper.dart';
 
 class FirestoreAssessmentRepository implements AssessmentRepository {
   FirestoreAssessmentRepository({
     FirebaseFirestore? firestore,
     this.currentUserProvider,
+    this.personalizationLoader,
+    this.predictBurnoutOverride,
   }) : _customFirestore = firestore;
 
   final FirebaseFirestore? _customFirestore;
   FirebaseFirestore get _firestore => _customFirestore ?? FirebaseFirestore.instance;
   final AuthUser? Function()? currentUserProvider;
+  final Future<Personalization?> Function(String userId)? personalizationLoader;
+  final Future<Map<String, dynamic>?> Function(Map<String, dynamic> payload)?
+      predictBurnoutOverride;
 
   Future<void> _ensureFirebase() async {
     if (Firebase.apps.isEmpty) {
@@ -85,8 +92,21 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       _ => 'Low',
     };
 
-    // 3. Siapkan payload API
-    final payload = {
+    // 3. Muat data Personalisasi Profil & petakan ke kontrak payload ML/WebPBL
+    Personalization? personalization;
+    if (personalizationLoader != null && userId.isNotEmpty) {
+      try {
+        personalization = await personalizationLoader!(userId);
+      } catch (e) {
+        debugPrint('FirestoreAssessmentRepository personalizationLoader warning: $e');
+      }
+    }
+    final mappedPersonalization = PersonalizationPayloadMapper.toApiPayload(
+      personalization,
+    );
+
+    // 4. Siapkan payload API lengkap (7 jawaban survei + 12 atribut personalisasi terpetakan)
+    final payload = <String, dynamic>{
       'user_id': userId,
       'full_name': userName,
       'sleep_quality': mappedSleepQuality,
@@ -97,19 +117,19 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       'meditation_minutes': meditationMinutes,
       'mood_score': moodRating,
       'work_hours_per_week': 40.0,
-      'age': 25.0,
-      'gender': 'Male',
-      'occupation': 'Mobile User',
+      ...mappedPersonalization,
     };
 
-    // 4. Minta inferensi ke API Machine Learning (dengan fallback lokal)
+    // 5. Minta inferensi ke API Machine Learning (dengan fallback lokal)
     double burnoutScore = 50.0;
     String burnoutRisk = 'Moderate';
     String recommendation = 'Jaga pola istirahat dan lakukan relaksasi secara rutin.';
 
     Map<String, dynamic>? apiResponse;
     try {
-      apiResponse = await ApiClient.instance.predictBurnout(payload);
+      apiResponse = predictBurnoutOverride != null
+          ? await predictBurnoutOverride!(payload)
+          : await ApiClient.instance.predictBurnout(payload);
     } catch (e) {
       debugPrint('ML prediction fallback heuristic error: $e');
     }
@@ -228,6 +248,7 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
             'user_id': userId,
             'person_id': 'PID-MOB-${now.millisecondsSinceEpoch}',
             'full_name': userName,
+            ...mappedPersonalization,
             'sleep_quality': mappedSleepQuality,
             'sleep_hours': sleepHours,
             'screen_time_hours': screenHours,

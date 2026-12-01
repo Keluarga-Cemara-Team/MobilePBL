@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../auth/presentation/controllers/auth_controller.dart';
+import '../../profile/di/profile_providers.dart';
+import '../../profile/presentation/controllers/personalization_controller.dart';
 import '../data/fixtures/assessment_fixtures.dart';
 import '../data/repositories/firestore_assessment_repository.dart';
 import '../domain/entities/assessment.dart';
@@ -10,6 +12,13 @@ import '../domain/usecases/submit_assessment.dart';
 final assessmentRepositoryProvider = Provider<AssessmentRepository>((ref) {
   return FirestoreAssessmentRepository(
     currentUserProvider: () => ref.read(authControllerProvider).user,
+    personalizationLoader: (userId) async {
+      final pState = ref.read(personalizationControllerProvider);
+      if (pState.isLoaded && pState.userId == userId) {
+        return pState.data;
+      }
+      return ref.read(profileRepositoryProvider).getPersonalization(userId);
+    },
   );
 });
 
