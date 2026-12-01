@@ -32,6 +32,31 @@ class FirestoreAuthRepository implements AuthRepository {
 
   AuthUser? _currentUser;
 
+  Future<void> _persistUserSession(
+    AuthUser user, {
+    String? accessToken,
+    String? refreshToken,
+  }) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cleanAccess = (accessToken != null && accessToken.trim().isNotEmpty)
+        ? accessToken.trim()
+        : 'jwt-session-${user.id}-$nowMs';
+    final cleanRefresh = (refreshToken != null && refreshToken.trim().isNotEmpty)
+        ? refreshToken.trim()
+        : 'refresh-session-${user.id}-$nowMs';
+
+    await SecureTokenStorage.instance.saveSession(
+      accessToken: cleanAccess,
+      refreshToken: cleanRefresh,
+      userJson: {
+        'id': user.id,
+        'email': user.email,
+        'name': user.name,
+        'photo_url': user.photoUrl,
+      },
+    );
+  }
+
   // Akun cadangan offline/pengujian jika Firebase tidak terjangkau jaringan
   static const _fallbackEmail = 'dummy@example.com';
   static const _fallbackPassword = '123456';
@@ -50,13 +75,30 @@ class FirestoreAuthRepository implements AuthRepository {
     // 1. Cek cache identitas sesi pengguna di local persistent storage
     try {
       final cached = await SecureTokenStorage.instance.getCachedUser();
-      if (cached != null && cached['id'] != null) {
+      final cachedId = (cached?['id'] as String?)?.trim();
+      if (cached != null && cachedId != null && cachedId.isNotEmpty) {
         _currentUser = AuthUser(
-          id: cached['id'] as String,
+          id: cachedId,
           email: cached['email'] as String? ?? '',
           name: cached['name'] as String? ?? 'Pengguna',
           photoUrl: cached['photo_url'] as String?,
         );
+
+        // Pastikan token sesi juga tersedia di local storage (jika sempat kosong)
+        final existingTokens = await SecureTokenStorage.instance.getTokens();
+        if (existingTokens == null || existingTokens.accessToken.isEmpty) {
+          String? refreshedToken;
+          try {
+            if (Firebase.apps.isNotEmpty) {
+              refreshedToken = await FirebaseAuth.instance.currentUser?.getIdToken();
+            }
+          } catch (_) {}
+          await _persistUserSession(
+            _currentUser!,
+            accessToken: refreshedToken,
+          );
+        }
+
         debugPrint('FirestoreAuthRepository: Memulihkan sesi pengguna dari local storage (${_currentUser?.email})');
         return _currentUser;
       }
@@ -64,48 +106,102 @@ class FirestoreAuthRepository implements AuthRepository {
       debugPrint('FirestoreAuthRepository cached user check warning: $e');
     }
 
-    // 2. Cek FirebaseAuth currentUser (Google login / Firebase session)
+    // 2. Cek FirebaseAuth currentUser (termasuk menunggu hidrasi async saat cold start)
     try {
       await _ensureFirebase();
-      final fbUser = FirebaseAuth.instance.currentUser;
-      if (fbUser != null && fbUser.email != null) {
-        final query = await _firestore
-            .collection('users')
-            .where('email', isEqualTo: fbUser.email!.toLowerCase())
-            .limit(1)
-            .get();
+      if (Firebase.apps.isNotEmpty) {
+        User? fbUser = FirebaseAuth.instance.currentUser;
+        if (fbUser == null) {
+          try {
+            fbUser = await FirebaseAuth.instance
+                .authStateChanges()
+                .first
+                .timeout(const Duration(seconds: 2), onTimeout: () => null);
+          } catch (_) {}
+        }
 
-        if (query.docs.isNotEmpty) {
-          final doc = query.docs.first;
-          final d = doc.data();
-          _currentUser = AuthUser(
-            id: doc.id,
-            email: d['email'] ?? fbUser.email!,
-            name: d['full_name'] ?? fbUser.displayName ?? 'Pengguna',
-            photoUrl: d['photo_url'] ?? fbUser.photoURL,
-          );
-        } else {
-          _currentUser = AuthUser(
+        if (fbUser != null && fbUser.email != null) {
+          AuthUser restored = AuthUser(
             id: fbUser.uid,
             email: fbUser.email!,
             name: fbUser.displayName ?? 'Pengguna',
             photoUrl: fbUser.photoURL,
           );
-        }
 
-        if (_currentUser != null) {
-          await SecureTokenStorage.instance.saveCachedUser({
-            'id': _currentUser!.id,
-            'email': _currentUser!.email,
-            'name': _currentUser!.name,
-            'photo_url': _currentUser!.photoUrl,
-          });
-          debugPrint('FirestoreAuthRepository: Memulihkan sesi dari FirebaseAuth (${_currentUser?.email})');
+          try {
+            final query = await _firestore
+                .collection('users')
+                .where('email', isEqualTo: fbUser.email!.toLowerCase())
+                .limit(1)
+                .get();
+
+            if (query.docs.isNotEmpty) {
+              final doc = query.docs.first;
+              final d = doc.data();
+              restored = AuthUser(
+                id: doc.id,
+                email: d['email'] ?? fbUser.email!,
+                name: d['full_name'] ?? fbUser.displayName ?? 'Pengguna',
+                photoUrl: d['photo_url'] ?? fbUser.photoURL,
+              );
+            }
+          } catch (firestoreErr) {
+            debugPrint('FirestoreAuthRepository Firestore restore notice: $firestoreErr');
+          }
+
+          String? idToken;
+          try {
+            idToken = await fbUser.getIdToken();
+          } catch (_) {}
+
+          _currentUser = restored;
+          await _persistUserSession(
+            restored,
+            accessToken: idToken,
+            refreshToken: 'refresh-google-${restored.id}',
+          );
+          debugPrint('FirestoreAuthRepository: Memulihkan sesi dari FirebaseAuth (${restored.email})');
           return _currentUser;
         }
       }
     } catch (e) {
       debugPrint('FirestoreAuthRepository FirebaseAuth session check warning: $e');
+    }
+
+    // 3. Fallback Android/Mobile: coba silent sign-in Google jika sesi Google masih aktif di perangkat
+    if (!kIsWeb) {
+      try {
+        final googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+        final googleAccount = await googleSignIn.signInSilently();
+        if (googleAccount != null) {
+          String? silentToken;
+          try {
+            final googleAuth = await googleAccount.authentication;
+            silentToken = (googleAuth.idToken?.isNotEmpty == true)
+                ? googleAuth.idToken
+                : googleAuth.accessToken;
+          } catch (_) {}
+
+          final restored = AuthUser(
+            id: googleAccount.id,
+            email: googleAccount.email,
+            name: googleAccount.displayName?.isNotEmpty == true
+                ? googleAccount.displayName!
+                : 'Pengguna Google',
+            photoUrl: googleAccount.photoUrl,
+          );
+          _currentUser = restored;
+          await _persistUserSession(
+            restored,
+            accessToken: silentToken,
+            refreshToken: 'refresh-google-${restored.id}',
+          );
+          debugPrint('FirestoreAuthRepository: Memulihkan sesi dari Google silent sign-in (${restored.email})');
+          return _currentUser;
+        }
+      } catch (e) {
+        debugPrint('FirestoreAuthRepository Google silent sign-in warning: $e');
+      }
     }
 
     return null;
@@ -122,7 +218,8 @@ class FirestoreAuthRepository implements AuthRepository {
     // 1. Dukungan akun fallback pengujian
     if (cleanEmail == _fallbackEmail && cleanPassword == _fallbackPassword) {
       _currentUser = _fallbackUser;
-      await SecureTokenStorage.instance.saveTokens(
+      await _persistUserSession(
+        _fallbackUser,
         accessToken: 'dummy-access-token-123',
         refreshToken: 'dummy-refresh-token-123',
       );
@@ -174,16 +271,11 @@ class FirestoreAuthRepository implements AuthRepository {
       );
 
       _currentUser = user;
-      await SecureTokenStorage.instance.saveTokens(
+      await _persistUserSession(
+        user,
         accessToken: 'jwt-access-${user.id}-${DateTime.now().millisecondsSinceEpoch}',
         refreshToken: 'jwt-refresh-${user.id}-${DateTime.now().millisecondsSinceEpoch}',
       );
-      await SecureTokenStorage.instance.saveCachedUser({
-        'id': user.id,
-        'email': user.email,
-        'name': user.name,
-        'photo_url': user.photoUrl,
-      });
       debugPrint('FirestoreAuthRepository: Berhasil login sebagai ${user.email} (${user.id})');
       return user;
     } catch (e) {
@@ -210,6 +302,13 @@ class FirestoreAuthRepository implements AuthRepository {
       bool isNewUser = false;
 
       if (kIsWeb) {
+        // Pastikan persistensi Firebase Auth pada Web menggunakan LOCAL storage
+        try {
+          await FirebaseAuth.instance.setPersistence(Persistence.LOCAL);
+        } catch (persistErr) {
+          debugPrint('FirebaseAuth setPersistence(LOCAL) notice: $persistErr');
+        }
+
         // Pada Flutter Web, gunakan Firebase Auth popup resmi
         final GoogleAuthProvider googleProvider = GoogleAuthProvider();
         googleProvider.addScope('email');
@@ -252,7 +351,16 @@ class FirestoreAuthRepository implements AuthRepository {
             googleAccount.displayName ??
             'Pengguna Google';
         photoUrl = firebaseUser?.photoURL ?? googleAccount.photoUrl;
-        rawToken = googleAuth.accessToken ?? await firebaseUser?.getIdToken();
+
+        final firebaseIdToken = await firebaseUser?.getIdToken();
+        if (firebaseIdToken != null && firebaseIdToken.isNotEmpty) {
+          rawToken = firebaseIdToken;
+        } else if (googleAuth.idToken != null && googleAuth.idToken!.isNotEmpty) {
+          rawToken = googleAuth.idToken;
+        } else if (googleAuth.accessToken != null && googleAuth.accessToken!.isNotEmpty) {
+          rawToken = googleAuth.accessToken;
+        }
+
         if (userCredential.additionalUserInfo?.isNewUser == true) {
           isNewUser = true;
         }
@@ -261,8 +369,24 @@ class FirestoreAuthRepository implements AuthRepository {
       final safeEmail = email ?? 'user@google.com';
       final safeName = name.isEmpty ? 'Pengguna Google' : name;
 
-      // Sinkronisasi data ke Cloud Firestore koleksi 'users'
+      // Simpan sesi awal ke local storage SEGERA setelah autentikasi Google sukses
+      // agar sesi & token tidak hilang meski sinkronisasi Firestore lambat atau gagal
       String finalUserId = firebaseUser?.uid ?? 'google_${DateTime.now().millisecondsSinceEpoch}';
+      final initialUser = AuthUser(
+        id: finalUserId,
+        email: safeEmail,
+        name: safeName,
+        photoUrl: photoUrl,
+        isNewUser: isNewUser,
+      );
+      _currentUser = initialUser;
+      await _persistUserSession(
+        initialUser,
+        accessToken: rawToken,
+        refreshToken: 'refresh-google-${initialUser.id}',
+      );
+
+      // Sinkronisasi data ke Cloud Firestore koleksi 'users'
       try {
         final userQuery = await _firestore
             .collection('users')
@@ -319,16 +443,11 @@ class FirestoreAuthRepository implements AuthRepository {
       );
 
       _currentUser = user;
-      await SecureTokenStorage.instance.saveTokens(
-        accessToken: rawToken ?? 'jwt-google-${user.id}',
+      await _persistUserSession(
+        user,
+        accessToken: rawToken,
         refreshToken: 'refresh-google-${user.id}',
       );
-      await SecureTokenStorage.instance.saveCachedUser({
-        'id': user.id,
-        'email': user.email,
-        'name': user.name,
-        'photo_url': user.photoUrl,
-      });
 
       debugPrint('FirestoreAuthRepository: Sukses login dengan Google: ${user.email} (${user.id})');
       return user;
@@ -395,7 +514,8 @@ class FirestoreAuthRepository implements AuthRepository {
       );
 
       _currentUser = user;
-      await SecureTokenStorage.instance.saveTokens(
+      await _persistUserSession(
+        user,
         accessToken: 'jwt-access-${user.id}-${DateTime.now().millisecondsSinceEpoch}',
         refreshToken: 'jwt-refresh-${user.id}-${DateTime.now().millisecondsSinceEpoch}',
       );
@@ -722,6 +842,12 @@ class FirestoreAuthRepository implements AuthRepository {
       photoUrl: photoUrl,
     );
     _currentUser = updated;
+    await SecureTokenStorage.instance.saveCachedUser({
+      'id': updated.id,
+      'email': updated.email,
+      'name': updated.name,
+      'photo_url': updated.photoUrl,
+    });
     return updated;
   }
 }
