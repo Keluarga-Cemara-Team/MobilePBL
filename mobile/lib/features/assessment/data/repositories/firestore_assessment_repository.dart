@@ -68,29 +68,49 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
     final userId = user?.id ?? 'guest-user';
     final userName = user?.name ?? 'Pengguna Mobile';
 
-    // 1. Ekstrak jawaban dari 7 pertanyaan survei
-    final rawSleepQuality = answers['sleep_quality'] ?? 'Cukup';
-    final screenHours = double.tryParse(answers['screen_hours'] ?? '6.0') ?? 6.0;
-    final sleepHours = double.tryParse(answers['sleep_hours'] ?? '7.0') ?? 7.0;
-    final coffeeCups = int.tryParse(answers['coffee_cups'] ?? '2') ?? 2;
-    final rawActivityLoad = answers['activity_load'] ?? 'Sedang';
-    final meditationMinutes = double.tryParse(answers['meditation_minutes'] ?? '10') ?? 10.0;
-    final moodRating = double.tryParse(answers['mood_rating'] ?? '65') ?? 65.0;
+    // 1. Ekstrak jawaban dari 7 pertanyaan survei (pertahankan null bila tidak diisi)
+    final rawSleepQualityInput = answers['sleep_quality']?.trim();
+    final parsedScreenHours = double.tryParse(answers['screen_hours'] ?? '');
+    final parsedSleepHours = double.tryParse(answers['sleep_hours'] ?? '');
+    final parsedCoffeeCups = int.tryParse(answers['coffee_cups'] ?? '');
+    final rawActivityLoadInput = answers['activity_load']?.trim();
+    final parsedMeditationMinutes =
+        double.tryParse(answers['meditation_minutes'] ?? '');
+    final parsedMoodRating = double.tryParse(answers['mood_rating'] ?? '');
 
-    // 2. Normalisasi format data
-    final mappedSleepQuality = switch (rawSleepQuality) {
+    // Nilai aman untuk fallback heuristik lokal & ringkasan tampilan
+    final rawSleepQuality = (rawSleepQualityInput != null &&
+            rawSleepQualityInput.isNotEmpty)
+        ? rawSleepQualityInput
+        : 'Cukup';
+    final screenHours = parsedScreenHours ?? 6.0;
+    final sleepHours = parsedSleepHours ?? 7.0;
+    final coffeeCups = parsedCoffeeCups ?? 2;
+    final rawActivityLoad = (rawActivityLoadInput != null &&
+            rawActivityLoadInput.isNotEmpty)
+        ? rawActivityLoadInput
+        : 'Sedang';
+    final meditationMinutes = parsedMeditationMinutes ?? 10.0;
+    final moodRating = parsedMoodRating ?? 65.0;
+
+    // 2. Normalisasi format data survei (hanya untuk jawaban yang benar-benar diisi)
+    final mappedSleepQualityApi = switch (rawSleepQualityInput) {
       'Buruk' => 'Poor',
       'Cukup' => 'Average',
       'Baik' => 'Good',
       'Sangat baik' => 'Excellent',
-      _ => 'Average',
+      _ => null,
     };
 
-    final mappedStressLevel = switch (rawActivityLoad) {
+    final mappedStressLevelApi = switch (rawActivityLoadInput) {
       'Berat' => 'High',
       'Sedang' => 'Moderate',
-      _ => 'Low',
+      'Ringan' => 'Low',
+      _ => null,
     };
+
+    final mappedSleepQuality = mappedSleepQualityApi ?? 'Average';
+    final mappedStressLevel = mappedStressLevelApi ?? 'Moderate';
 
     // 3. Muat data Personalisasi Profil & petakan ke kontrak payload ML/WebPBL
     Personalization? personalization;
@@ -105,18 +125,18 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       personalization,
     );
 
-    // 4. Siapkan payload API lengkap (7 jawaban survei + 12 atribut personalisasi terpetakan)
+    // 4. Siapkan payload API: hanya kirim field yang benar-benar diisi pengguna
+    // agar atribut kosong diimputasi oleh SimpleImputer (mean/modus) di WebPBL.
     final payload = <String, dynamic>{
       'user_id': userId,
       'full_name': userName,
-      'sleep_quality': mappedSleepQuality,
-      'sleep_hours': sleepHours,
-      'screen_time_hours': screenHours,
-      'coffee_cups_per_day': coffeeCups,
-      'stress_level': mappedStressLevel,
-      'meditation_minutes': meditationMinutes,
-      'mood_score': moodRating,
-      'work_hours_per_week': 40.0,
+      'sleep_quality': ?mappedSleepQualityApi,
+      'sleep_hours': ?parsedSleepHours,
+      'screen_time_hours': ?parsedScreenHours,
+      'coffee_cups_per_day': ?parsedCoffeeCups,
+      'stress_level': ?mappedStressLevelApi,
+      'meditation_minutes': ?parsedMeditationMinutes,
+      'mood_score': ?parsedMoodRating,
       ...mappedPersonalization,
     };
 
