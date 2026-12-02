@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../assessment/di/assessment_providers.dart';
+import '../../../auth/presentation/controllers/auth_controller.dart';
 import '../widgets/assessment_history_item.dart';
 import 'history_repository.dart';
 import 'history_state.dart';
@@ -11,6 +12,7 @@ class HistoryController extends AutoDisposeNotifier<HistoryState> {
 
   @override
   HistoryState build() {
+    ref.watch(authControllerProvider.select((state) => state.user?.id));
     _disposed = false;
     _fetchedItems = [];
     ref.onDispose(() => _disposed = true);

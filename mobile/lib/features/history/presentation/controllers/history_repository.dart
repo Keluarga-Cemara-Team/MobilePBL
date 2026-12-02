@@ -80,6 +80,6 @@ class DummyHistoryRepository implements HistoryRepository {
 
 final historyRepositoryProvider = Provider<HistoryRepository>((ref) {
   return FirestoreHistoryRepository(
-    currentUserProvider: () => ref.watch(authControllerProvider).user,
+    currentUserProvider: () => ref.read(authControllerProvider).user,
   );
 });
