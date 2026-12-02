@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
     <application
-        android:label="mobile"
+        android:label="AntiBurnout"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
