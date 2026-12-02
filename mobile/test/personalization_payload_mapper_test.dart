@@ -31,18 +31,18 @@ void main() {
       );
     });
 
-    test('Menangani nilai nol, kosong, dan string tidak valid dengan aman', () {
+    test('Menangani nilai nol, kosong, dan string tidak valid dengan aman (null untuk imputer)', () {
       expect(
         PersonalizationPayloadMapper.convertIdrToUsd('0', rate: 16000),
         0.0,
       );
       expect(
         PersonalizationPayloadMapper.convertIdrToUsd('', rate: 16000),
-        PersonalizationPayloadMapper.defaultMonthlyIncomeUsd,
+        isNull,
       );
       expect(
         PersonalizationPayloadMapper.convertIdrToUsd('abc', rate: 16000),
-        PersonalizationPayloadMapper.defaultMonthlyIncomeUsd,
+        isNull,
       );
     });
   });
@@ -68,7 +68,7 @@ void main() {
       );
     });
 
-    test('Clamp usia ke rentang validasi backend 15..100 dan fallback null', () {
+    test('Clamp usia ke rentang validasi backend 15..100 dan null jika birthDate kosong', () {
       final refDate = DateTime(2026, 6, 15);
       expect(
         PersonalizationPayloadMapper.calculateAge(
@@ -86,7 +86,7 @@ void main() {
       );
       expect(
         PersonalizationPayloadMapper.calculateAge(null, now: refDate),
-        PersonalizationPayloadMapper.defaultAge,
+        isNull,
       );
     });
   });
@@ -212,6 +212,57 @@ void main() {
       expect(capturedPayload!['family_history_mental_illness'], 'No');
       expect(capturedPayload!['therapy_attendance'], 'Yes');
       expect((capturedPayload!['age'] as double), greaterThanOrEqualTo(20.0));
+      expect(capturedPayload!.containsKey('work_hours_per_week'), isFalse);
+    });
+
+    test('submit() tidak menyertakan field hardcoded bila personalisasi kosong agar diimputasi WebPBL', () async {
+      Map<String, dynamic>? capturedPayload;
+
+      final repo = FirestoreAssessmentRepository(
+        currentUserProvider: () => const AuthUser(
+          id: 'uid-empty-personal',
+          email: 'empty@example.com',
+          name: 'Empty Personalization',
+        ),
+        personalizationLoader: (_) async => const Personalization(),
+        predictBurnoutOverride: (payload) async {
+          capturedPayload = Map<String, dynamic>.from(payload);
+          return {
+            'status': 'success',
+            'data': {'id': 'WEBPBL-TEST-100'},
+            'evaluation': {
+              'burnout_score': 71.0,
+              'burnout_risk': 'High',
+              'ai_wellness_recommendation': 'Seek Professional Support',
+            },
+          };
+        },
+      );
+
+      final result = await repo.submit({
+        'sleep_quality': 'Buruk',
+        'sleep_hours': '4.5',
+        'screen_hours': '11.0',
+        'coffee_cups': '5',
+        'activity_load': 'Berat',
+        'meditation_minutes': '0',
+        'mood_rating': '25',
+      });
+
+      expect(result.id, 'WEBPBL-TEST-100');
+      expect(result.riskLevel, RiskLevel.tinggi);
+      expect(capturedPayload, isNotNull);
+      expect(capturedPayload!['sleep_quality'], 'Poor');
+      expect(capturedPayload!['stress_level'], 'High');
+      expect(capturedPayload!.containsKey('work_hours_per_week'), isFalse);
+      expect(capturedPayload!.containsKey('age'), isFalse);
+      expect(capturedPayload!.containsKey('gender'), isFalse);
+      expect(capturedPayload!.containsKey('monthly_income_usd'), isFalse);
+      expect(capturedPayload!.containsKey('remote_work'), isFalse);
+      expect(capturedPayload!.containsKey('smoking'), isFalse);
+      expect(capturedPayload!.containsKey('alcohol_consumption'), isFalse);
+      expect(capturedPayload!.containsKey('family_history_mental_illness'), isFalse);
+      expect(capturedPayload!.containsKey('therapy_attendance'), isFalse);
     });
   });
 }

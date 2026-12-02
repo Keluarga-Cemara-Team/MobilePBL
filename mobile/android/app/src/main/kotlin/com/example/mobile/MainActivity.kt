@@ -1,6 +1,7 @@
 package com.example.mobile
 
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.util.Calendar
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.mobile/app_usage"
@@ -62,15 +64,113 @@ class MainActivity : FlutterActivity() {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun getMostUsedApps(days: Int): List<Map<String, Any?>> {
+    private fun getStartOfRangeMillis(days: Int): Long {
+        val calendar = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (days > 1) {
+                add(Calendar.DAY_OF_YEAR, -(days - 1))
+            }
+        }
+        return calendar.timeInMillis
+    }
+
+    private fun getLaunchableUserPackages(): Set<String> {
+        val pm = packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+
+        val homePackages = pm.queryIntentActivities(homeIntent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .toSet()
+
+        val excluded = homePackages + setOf(
+            packageName,
+            "android",
+            "com.android.systemui",
+        )
+
+        return pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .filter { it !in excluded }
+            .toSet()
+    }
+
+    private fun computeUsageTotals(days: Int): Map<String, Long> {
         val now = System.currentTimeMillis()
-        val start = now - days * 24L * 60L * 60L * 1000L
+        val start = getStartOfRangeMillis(days)
         val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
-        val totals = stats.asSequence()
-            .filter { it.packageName != packageName && it.totalTimeInForeground > 0L }
-            .groupBy { it.packageName }
-            .mapValues { (_, entries) -> entries.sumOf { it.totalTimeInForeground } }
+        val allowedPackages = getLaunchableUserPackages()
+
+        // 1. Gunakan UsageEvents untuk perhitungan akurat per sesi foreground sejak jam 00:00
+        val eventTotals = mutableMapOf<String, Long>()
+        val activeStart = mutableMapOf<String, Long>()
+        val events = manager.queryEvents(start, now)
+        val event = UsageEvents.Event()
+
+        val resumeEventType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            UsageEvents.Event.ACTIVITY_RESUMED
+        } else {
+            @Suppress("DEPRECATION")
+            UsageEvents.Event.MOVE_TO_FOREGROUND
+        }
+        val pauseEventType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            UsageEvents.Event.ACTIVITY_PAUSED
+        } else {
+            @Suppress("DEPRECATION")
+            UsageEvents.Event.MOVE_TO_BACKGROUND
+        }
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            val ts = event.timeStamp
+
+            when (event.eventType) {
+                resumeEventType -> {
+                    if (allowedPackages.isEmpty() || pkg in allowedPackages) {
+                        activeStart[pkg] = ts
+                    }
+                }
+                pauseEventType,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val started = activeStart.remove(pkg)
+                    if (started != null && ts > started) {
+                        eventTotals[pkg] = (eventTotals[pkg] ?: 0L) + (ts - started)
+                    }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                    for ((activePkg, started) in activeStart) {
+                        if (ts > started) {
+                            eventTotals[activePkg] = (eventTotals[activePkg] ?: 0L) + (ts - started)
+                        }
+                    }
+                    activeStart.clear()
+                }
+            }
+        }
+
+        if (eventTotals.isNotEmpty()) {
+            return eventTotals
+        }
+
+        // 2. Fallback jika UsageEvents kosong (misal rentang > 7 hari pada sebagian perangkat)
+        val aggregated = manager.queryAndAggregateUsageStats(start, now)
+        return aggregated.asSequence()
+            .filter { (pkg, stat) ->
+                stat.totalTimeInForeground > 0L &&
+                    pkg != packageName &&
+                    (allowedPackages.isEmpty() || pkg in allowedPackages)
+            }
+            .associate { (pkg, stat) -> pkg to stat.totalTimeInForeground }
+    }
+
+    private fun getMostUsedApps(days: Int): List<Map<String, Any?>> {
+        val totals = computeUsageTotals(days)
             .toList()
             .sortedByDescending { it.second }
             .take(5)
@@ -101,14 +201,6 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun getTotalUsageTime(days: Int): Long {
-        val now = System.currentTimeMillis()
-        val start = now - days * 24L * 60L * 60L * 1000L
-        val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
-        return stats.asSequence()
-            .filter { it.packageName != packageName && it.totalTimeInForeground > 0L }
-            .groupBy { it.packageName }
-            .map { (_, entries) -> entries.sumOf { it.totalTimeInForeground } }
-            .sum()
+        return computeUsageTotals(days).values.sum()
     }
 }
