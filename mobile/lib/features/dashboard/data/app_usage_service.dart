@@ -35,7 +35,7 @@ class UsedApp {
 /// Service untuk membaca statistik penggunaan aplikasi lokal di perangkat Android
 /// menggunakan Android UsageStatsManager via MethodChannel
 class AppUsageService {
-  static const _channel = MethodChannel('com.example.mobile/app_usage');
+  static const _channel = MethodChannel('com.antiburnout.keluargacemara/app_usage');
 
   /// Layanan ini hanya didukung pada platform native Android
   bool get supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
