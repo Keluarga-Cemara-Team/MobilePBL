@@ -9,7 +9,7 @@
       "client_info": {
         "mobilesdk_app_id": "1:738635318814:android:586f7db50d992a697f100f",
         "android_client_info": {
-          "package_name": "com.example.mobile"
+          "package_name": "com.antiburnout.keluargacemara"
         }
       },
       "oauth_client": [
@@ -17,7 +17,7 @@
           "client_id": "738635318814-vrt1hapooot46phkore4tacumct8s8cc.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
-            "package_name": "com.example.mobile",
+            "package_name": "com.antiburnout.keluargacemara",
             "certificate_hash": "98644a36d9d423d2395abb812f9484071b3d11c7"
           }
         },

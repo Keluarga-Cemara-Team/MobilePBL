@@ -1,4 +1,4 @@
-package com.example.mobile
+package com.antiburnout.keluargacemara
 
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
@@ -16,7 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Calendar
 
 class MainActivity : FlutterActivity() {
-    private val channelName = "com.example.mobile/app_usage"
+    private val channelName = "com.antiburnout.keluargacemara/app_usage"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
