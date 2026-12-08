@@ -125,10 +125,14 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       personalization,
     );
 
+    final now = DateTime.now();
+    final personId = 'PID-MOB-${now.millisecondsSinceEpoch}';
+
     // 4. Siapkan payload API: hanya kirim field yang benar-benar diisi pengguna
     // agar atribut kosong diimputasi oleh SimpleImputer (mean/modus) di WebPBL.
     final payload = <String, dynamic>{
       'user_id': userId,
+      'person_id': personId,
       'full_name': userName,
       'sleep_quality': ?mappedSleepQualityApi,
       'sleep_hours': ?parsedSleepHours,
@@ -158,7 +162,13 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       final eval = apiResponse['evaluation'] as Map<String, dynamic>;
       burnoutScore = (eval['burnout_score'] as num?)?.toDouble() ?? 50.0;
       burnoutRisk = eval['burnout_risk']?.toString() ?? 'Moderate';
-      recommendation = eval['ai_wellness_recommendation']?.toString() ?? recommendation;
+      final personalized = eval['personalized_recommendation']?.toString().trim();
+      final fallbackRec = eval['ai_wellness_recommendation']?.toString().trim();
+      if (personalized != null && personalized.isNotEmpty) {
+        recommendation = personalized;
+      } else if (fallbackRec != null && fallbackRec.isNotEmpty) {
+        recommendation = fallbackRec;
+      }
     } else {
       // Perhitungan Heuristic Cerdas AntiBurnout (Fallback)
       double calc = 45.0;
@@ -224,8 +234,6 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
       AssessmentAnswerSummary(label: 'Suasana hati', value: '${moodRating.toInt()}/100'),
     ];
 
-    final now = DateTime.now();
-
     // 7. Simpan dokumen ke Cloud Firestore dengan proteksi Anti-Duplikasi
     String savedId = 'ASM-${now.millisecondsSinceEpoch}';
 
@@ -266,7 +274,7 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
         if (!isDuplicate) {
           final docRef = await _firestore.collection('assessments').add({
             'user_id': userId,
-            'person_id': 'PID-MOB-${now.millisecondsSinceEpoch}',
+            'person_id': personId,
             'full_name': userName,
             ...mappedPersonalization,
             'sleep_quality': mappedSleepQuality,
@@ -280,6 +288,8 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
             'burnout_risk': burnoutRisk,
             'mental_health_status': burnoutRisk == 'High' ? 'Critical' : (burnoutRisk == 'Low' ? 'Healthy' : 'Needs Attention'),
             'ai_wellness_recommendation': recommendation,
+            'personalized_recommendation': recommendation,
+            'recommendation_source': 'mobile_offline_fallback',
             'created_at': FieldValue.serverTimestamp(),
           });
           savedId = docRef.id;
@@ -324,8 +334,11 @@ class FirestoreAssessmentRepository implements AssessmentRepository {
     final screenHours = (data['screen_time_hours'] as num?)?.toDouble() ?? 6.0;
     final coffeeCups = (data['coffee_cups_per_day'] as num?)?.toInt() ?? 2;
     final stressLevel = data['stress_level']?.toString() ?? 'Moderate';
-    final aiRecommendation = data['ai_wellness_recommendation']?.toString() ??
-        data['recommendation']?.toString();
+    final personalizedRec = data['personalized_recommendation']?.toString().trim();
+    final aiRecommendation = (personalizedRec != null && personalizedRec.isNotEmpty)
+        ? personalizedRec
+        : (data['ai_wellness_recommendation']?.toString() ??
+            data['recommendation']?.toString());
 
     final factors = <AssessmentFactor>[
       if (stressLevel == 'High') const AssessmentFactor(label: 'Tingkat stres tergolong tinggi'),
