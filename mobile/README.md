@@ -86,7 +86,7 @@ Aplikasi AntiBurnout Mobile terintegrasi penuh dengan **Firebase Authentication*
 ### 2. Fingerprint Sertifikat Debug Android (Development Keystore)
 Jika Anda mengembangkan atau menguji di perangkat Android fisik maupun emulator, sertifikat debug lokal PC Anda telah diinspeksi dengan nilai:
 
-- **Package Name**: `com.example.mobile`
+- **Package Name**: `com.antiburnout.keluargacemara`
 - **Keystore Path**: `C:\Users\Pongo\.android\debug.keystore`
 - **Alias**: `AndroidDebugKey`
 - **SHA-1**:
@@ -109,7 +109,7 @@ cd android
 ### 4. Langkah Setup di Firebase Console
 1. Buka [Firebase Console - Authentication](https://console.firebase.google.com/project/antiburnout-1c07d/authentication/providers).
 2. Di tab **Sign-in method**, pilih **Google**, aktifkan (**Enable**), pilih email support project, lalu klik **Save**.
-3. Buka **Project Settings** (ikon gerigi) -> menu **General** -> scroll ke bagian **Your apps** -> pilih `com.example.mobile`.
+3. Buka **Project Settings** (ikon gerigi) -> menu **General** -> scroll ke bagian **Your apps** -> pilih `com.antiburnout.keluargacemara`.
 4. Klik **Add fingerprint** dan masukkan kode **SHA-1** serta **SHA-256** di atas.
 5. Unduh file `google-services.json` yang telah diperbarui oleh Firebase, lalu simpan ke folder:
    ```text
